@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import asdict
+from fractions import Fraction
 from itertools import combinations
 from math import fsum
 
@@ -9,7 +10,8 @@ import numpy as np
 import scipy
 
 from . import __version__
-from .data import Study
+from .data import Sample, Study
+from .exact import exact_score
 from .metrics import ground_truth, partial_area, threshold_curve
 from .protocol import OPTIONS, Protocol, check_fields
 
@@ -68,14 +70,39 @@ def score_protocols(study: Study, rows: list[dict], categories: dict) -> list[di
     return previews
 
 
+def refine_scores(
+    models: tuple[str, str], categories: dict[str, list[Sample]], row: dict,
+) -> tuple[dict[str, float], Fraction]:
+    protocol = Protocol(**row["protocol"])
+    exact = {}
+    for category, samples in categories.items():
+        masks = [sample.mask for sample in samples]
+        exact[category] = {
+            model: exact_score([sample.maps[index] for sample in samples], masks, protocol)
+            for index, model in enumerate(models)
+        }
+    totals = [sum(values[model] for values in exact.values()) / len(categories) for model in models]
+    row["category_scores"] = {
+        category: {model: float(value) for model, value in values.items()}
+        for category, values in exact.items()
+    }
+    return dict(zip(models, map(float, totals))), totals[0] - totals[1]
+
+
 def run_audit(study: Study) -> dict:
     delta, forbid, rows = protocol_configs(study)
-    categories = {name: [] for name in sorted({sample.category for sample in study.samples})}
+    categories: dict[str, list[Sample]] = {name: [] for name in sorted({sample.category for sample in study.samples})}
     for sample in study.samples:
         categories[sample.category].append(sample)
     previews = score_protocols(study, rows, categories)
 
     left, right = study.models
+    # More threshold events allow more roundoff in the cumulative overlap and
+    # area calculation. Use the pixel count as a conservative event bound;
+    # the band selects when to recompute, and does not change the user's margin.
+    max_pixels = max(sum(sample.mask.size for sample in samples) for samples in categories.values())
+    refinement_band = 32 * np.finfo(np.float64).eps * max_pixels
+    exact_margin = Fraction(str(study.margin))
     for row in rows:
         if not row["valid"]:
             continue
@@ -84,9 +111,13 @@ def run_audit(study: Study) -> dict:
             model: fsum(category_scores[category][model] for category in categories) / len(categories)
             for model in study.models
         }
-        gap = scores[left] - scores[right]
-        winner = (left if gap > 0 else right) if abs(gap) > study.margin else None
-        row.update(scores=scores, gap=gap, winner=winner)
+        gap: float | Fraction = scores[left] - scores[right]
+        margin: float | Fraction = study.margin
+        if abs(abs(gap) - margin) <= refinement_band:
+            scores, gap = refine_scores(study.models, categories, row)
+            margin = exact_margin
+        winner = (left if gap > 0 else right) if abs(gap) > margin else None
+        row.update(scores=scores, gap=float(gap), winner=winner)
 
     baseline, target = rows[0], rows[-1]
     baseline_winner = baseline["winner"]

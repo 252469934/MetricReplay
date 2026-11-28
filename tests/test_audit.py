@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from fractions import Fraction
 import io
 import json
 from pathlib import Path
@@ -11,8 +12,10 @@ import numpy as np
 
 from metricreplay.audit import run_audit
 from metricreplay.cli import run
-from metricreplay.data import load_study
+from metricreplay.data import Sample, load_study
+from metricreplay.exact import exact_score
 from metricreplay.metrics import ground_truth, partial_area, resize_score_map, threshold_curve
+from metricreplay.protocol import Protocol
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "joint_flip" / "study.json"
@@ -36,6 +39,17 @@ class MetricTests(unittest.TestCase):
         self.assertAlmostEqual(linear, 0.15)
         self.assertEqual(step, 0.0)
         self.assertEqual(truncated.fpr[-1], 0.30)
+
+    def test_exact_area_handles_a_tied_background_and_foreground_threshold(self):
+        mask = np.array([[True, False, False, True]])
+        scores = np.array([[3, 3, 1, 2]])
+        for limit, interpolation, expected in (
+            (0.25, "linear", Fraction(1, 8)), (0.25, "step", Fraction(0)),
+            (0.75, "linear", Fraction(1, 2)), (0.75, "step", Fraction(1, 3)),
+        ):
+            with self.subTest(limit=limit, interpolation=interpolation):
+                protocol = Protocol("nearest", 4, "region", limit, interpolation)
+                self.assertEqual(exact_score([scores], [mask], protocol), expected)
 
     def test_connectivity_can_interact_with_fpr_limit(self):
         mask = np.zeros((10, 11), dtype=bool)
@@ -88,6 +102,43 @@ class AuditTests(unittest.TestCase):
         same = run_audit(replace(self.study, target=self.study.baseline))
         self.assertEqual(same["outcome"], "no_flip")
         self.assertIsNone(same["minimum_changes"])
+
+    def test_exact_gap_compares_strictly_to_the_requested_margin(self):
+        for margin, expected in ((0.1, "no_flip"), (float(np.nextafter(0.1, 0)), "flip")):
+            with self.subTest(margin=margin):
+                result = run_audit(replace(self.study, margin=margin))
+                target = result["configurations"][-1]
+                self.assertEqual(target["gap"], -0.1)
+                self.assertEqual(result["outcome"], expected)
+
+    def test_roundoff_does_not_turn_two_exact_ties_into_a_flip(self):
+        mask = np.array([[True] * 3 + [False] * 10])
+        background = list(range(20, 0, -2))
+        maps = tuple(np.array([positive + background]) for positive in ([21, 17, 15], [19, 17, 17]))
+        sample = Sample("tied", "fixture", mask, maps)
+        baseline = {**self.study.baseline, "fpr_limit": 0.30}
+        target = {**baseline, "fpr_limit": 0.70}
+        receipt = run_audit(replace(self.study, samples=(sample,), baseline=baseline, target=target, margin=0))
+
+        self.assertEqual(receipt["outcome"], "baseline_tie")
+        self.assertEqual(receipt["witnesses"], [])
+        for row, expected in zip(receipt["configurations"], (Fraction(4, 9), Fraction(16, 21))):
+            self.assertEqual(row["gap"], 0.0)
+            self.assertIsNone(row["winner"])
+            self.assertEqual(list(row["scores"].values()), [float(expected), float(expected)])
+
+    def test_exact_comparison_keeps_a_real_small_lead(self):
+        mask = np.array([[True, False]])
+        maps = np.array([[1.0, 1.0]]), np.array([[0.0, 1.0]])
+        sample = Sample("small-lead", "fixture", mask, maps)
+        protocol = {**self.study.baseline, "fpr_limit": 1e-18}
+        study = replace(self.study, samples=(sample,), baseline=protocol, target=protocol, margin=0)
+
+        baseline = run_audit(study)["configurations"][0]
+        self.assertEqual(baseline["gap"], 5e-19)
+        self.assertEqual(baseline["winner"], "Model A")
+        tied = run_audit(replace(study, margin=5e-19))
+        self.assertEqual(tied["outcome"], "baseline_tie")
 
     def test_finds_all_minima_even_when_target_keeps_the_original_order(self):
         def simulated_scores(study, rows, categories):

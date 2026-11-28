@@ -46,7 +46,7 @@ metricreplay pack samples.csv study_dir --name NAME --left-label A --right-label
 
 ### 直接导入 NPZ
 
-两个模型和真值掩码各用一个 `.npz` 文件。三个文件中的数组键均须与 `samples` 的样本 ID 完全一致。掩码须为二值，异常分数须为有限数值，分数越高表示越异常。配置里的文件路径相对于 `study.json` 所在目录。下面是与演示评分规则一致的一份完整配置示例。
+两个模型和真值掩码各用一个 `.npz` 文件。三个文件中的数组键均须与 `samples` 的样本 ID 完全一致。掩码须为二值，异常分数须为有限数值，分数越高表示越异常。配置里的文件路径相对于配置文件所在目录。要用随附数据试跑，把下面的配置保存为 `examples/joint_flip/study-npz.json`，再运行 `metricreplay audit examples/joint_flip/study-npz.json`。
 
 ```json
 {
@@ -54,7 +54,7 @@ metricreplay pack samples.csv study_dir --name NAME --left-label A --right-label
   "name": "Two rules change the winner",
   "models": {"A": "a.npz", "B": "b.npz"},
   "masks": "masks.npz",
-  "samples": {"image-1": "demo", "image-2": "demo"},
+  "samples": {"one-defect": "fixture", "three-defects": "fixture"},
   "geometry": "full_frame",
   "baseline": {
     "resize": "bilinear",
@@ -81,9 +81,9 @@ metricreplay pack samples.csv study_dir --name NAME --left-label A --right-label
 | `fpr_limit` | 在 `(0, 1]` 内选择背景像素误报率的积分上限。 |
 | `interpolation` | `linear` 连接相邻曲线点，`step` 在两点之间使用左侧曲线值积分。 |
 
-评测把一个类别里所有背景像素合在一起计算误报率，并遍历实际出现的分数阈值。同分像素同时纳入预测。每类先算 PRO 曲线在指定误报率范围内的面积，再除以该范围的上限。总分是各类别等权平均。每个类别都需要背景像素和至少一个缺陷区域。
+评测把一个类别里所有背景像素合在一起计算误报率。评分使用 `float64` 表示分数图。扩展精度浮点数组只有在每个值转成 `float64` 再转回原类型都能保持原值时才会被接受。评测遍历实际出现的分数阈值，同分像素同时纳入预测。每类先算 PRO 曲线在指定误报率范围内的面积，再除以该范围的上限。总分是各类别等权平均。每个类别都需要背景像素和至少一个缺陷区域。
 
-可选字段 `forbidden` 是一组只填写部分规则的对象。组合同时匹配其中一个对象列出的全部字段时，就会被排除。两套端点协议都必须合法。可选字段 `margin` 是绝对分差容差，默认为 `1e-9`，容差内视为平局。
+可选字段 `forbidden` 是一组只填写部分规则的对象。组合同时匹配其中一个对象列出的全部字段时，就会被排除。两套端点协议都必须合法。可选字段 `margin` 是绝对分差容差，默认为 `1e-9`，容差内视为平局。计算出的分差接近这一边界时，审计会用精确的有理数运算重算分数，再确定排名。报告用浮点数显示分数，实际分差很小时，两个分数可能显示为相同的值。
 
 ## 理解结果与命令返回值
 

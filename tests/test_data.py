@@ -81,6 +81,49 @@ class DataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one positive pixel"):
             load_study(self.path)
 
+    def test_preserves_scores_representable_as_float64(self):
+        for dtype in (np.float16, np.float64, np.longdouble):
+            with self.subTest(dtype=dtype):
+                scores = np.array([[0.25, 1.5]], dtype=dtype)
+                self.archive("left", **{"bottle/z": scores, "bottle/a": [[1.0]]})
+                study = load_study(self.path)
+                restored = study.samples[1].maps[0]
+                np.testing.assert_array_equal(restored, scores)
+                self.assertEqual(restored.dtype, scores.dtype)
+
+    def test_rejects_lossy_float64_conversions_for_pack_and_load(self):
+        wider = np.finfo(np.longdouble)
+        binary64 = np.finfo(np.float64)
+        cases = {}
+        if wider.nmant > binary64.nmant:
+            next_score = np.nextafter(np.longdouble(1), np.longdouble(2))
+            cases["rounded"] = np.array([[np.longdouble(1), next_score]])
+        if wider.maxexp > binary64.maxexp:
+            cases["overflow"] = np.array([[wider.max]])
+        if wider.minexp < binary64.minexp - binary64.nmant:
+            cases["underflow"] = np.array([[wider.tiny]])
+        if not cases:
+            self.skipTest("np.longdouble has no extra precision or relevant exponent range")
+
+        np.save(self.root / "mask.npy", self.mask)
+        np.save(self.root / "right.npy", np.array([[0.75]]))
+        manifest = self.root / "samples.csv"
+        manifest.write_text(
+            "id,category,mask,left,right\nbottle/001,bottle,mask.npy,left.npy,right.npy\n",
+            encoding="utf-8",
+        )
+        output = self.root / "packed"
+        message = "not exactly representable as float64"
+        for case, scores in cases.items():
+            with self.subTest(case=case), np.errstate(over="raise", under="raise"):
+                self.archive("left", **{"bottle/z": scores, "bottle/a": [[1.0]]})
+                with self.assertRaisesRegex(ValueError, message):
+                    load_study(self.path)
+                np.save(self.root / "left.npy", scores)
+                with self.assertRaisesRegex(ValueError, message):
+                    pack_study(manifest, output, "Imported", "A", "B")
+                self.assertFalse(output.exists())
+
     def test_category_assignment_changes_input_evidence(self):
         original = load_study(self.path)
         self.config["samples"]["bottle/z"] = "different category"

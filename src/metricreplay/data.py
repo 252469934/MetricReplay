@@ -54,6 +54,14 @@ def _reject_constant(value: str) -> None:
     raise ValueError(f"{value} is not a finite JSON number")
 
 
+def read_strict_json(path: Path) -> object:
+    return json.loads(
+        path.read_text(encoding="utf-8-sig"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+    )
+
+
 def _text(value: object, description: str) -> str:
     if (
         not isinstance(value, str)
@@ -91,6 +99,12 @@ def _array(raw: np.ndarray, description: str, *, is_mask: bool) -> np.ndarray:
         raise ValueError(f"{description} must contain finite real scores")
     elif raw.dtype.kind in "iu" and (int(raw.min()) < -(2 ** 53) or int(raw.max()) > 2 ** 53):
         raise ValueError(f"{description} contains integer scores outside the exact binary64 range")
+    elif raw.dtype.kind == "f" and raw.dtype.itemsize > np.dtype(np.float64).itemsize:
+        # The evaluator converts scores to float64 before ordering thresholds.
+        with np.errstate(over="ignore", under="ignore"):
+            round_trip = raw.astype(np.float64).astype(raw.dtype)
+        if not np.array_equal(raw, round_trip):
+            raise ValueError(f"{description} contains floating-point scores not exactly representable as float64")
     raw.setflags(write=False)
     return raw
 
@@ -142,11 +156,7 @@ def _record_mask(counts: dict[str, tuple[bool, bool]], category: str, mask: np.n
 def load_study(path: Path) -> Study:
     """Load a study and check that both models cover the declared samples exactly."""
     try:
-        config = json.loads(
-            path.read_text(encoding="utf-8-sig"),
-            object_pairs_hook=_unique_object,
-            parse_constant=_reject_constant,
-        )
+        config = read_strict_json(path)
     except (OSError, UnicodeError, ValueError) as error:
         raise ValueError(f"Could not read study {path} ({error})") from error
     if not isinstance(config, dict):

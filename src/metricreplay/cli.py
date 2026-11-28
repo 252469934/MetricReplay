@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 
 from . import __version__
 from .audit import run_audit
-from .data import load_study, pack_study
+from .data import load_study, pack_study, read_strict_json
 from .report import render_report
 
 
@@ -62,7 +62,7 @@ def run(argv: list[str] | None = None) -> int:
 
     study = load_study(args.study)
     if args.command == "verify":
-        receipt = json.loads(args.receipt.read_text(encoding="utf-8-sig"))
+        receipt = read_strict_json(args.receipt)
         if json_text(receipt, sort_keys=True) == json_text(run_audit(study), sort_keys=True):
             print("Verified: the complete audit receipt was reproduced.")
             return 0

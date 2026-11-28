@@ -46,7 +46,7 @@ Choose a new output directory for `pack`. In `study_dir/study.json`, set `baseli
 
 ### Use existing NPZ files
 
-Keep one `.npz` archive for each model and one for the masks. The archive keys must match the sample IDs in `samples` exactly. Mask arrays must be binary, and larger finite score values indicate more anomalous pixels. Relative paths resolve from the study JSON file. This manifest illustrates the demo’s scoring setup.
+Keep one `.npz` archive for each model and one for the masks. The archive keys must match the sample IDs in `samples` exactly. Mask arrays must be binary, and larger finite score values indicate more anomalous pixels. Relative paths resolve from the study JSON file. To try this manifest with the bundled arrays, save it as `examples/joint_flip/study-npz.json` and run `metricreplay audit examples/joint_flip/study-npz.json`.
 
 ```json
 {
@@ -54,7 +54,7 @@ Keep one `.npz` archive for each model and one for the masks. The archive keys m
   "name": "Two rules change the winner",
   "models": {"A": "a.npz", "B": "b.npz"},
   "masks": "masks.npz",
-  "samples": {"image-1": "demo", "image-2": "demo"},
+  "samples": {"one-defect": "fixture", "three-defects": "fixture"},
   "geometry": "full_frame",
   "baseline": {
     "resize": "bilinear",
@@ -81,9 +81,9 @@ Keep one `.npz` archive for each model and one for the masks. The archive keys m
 | `fpr_limit` | A number in `(0, 1]` limits the background false-positive rate over which the area is computed. |
 | `interpolation` | `linear` connects consecutive curve points. `step` integrates the left-endpoint value between them. |
 
-Each category pools all of its background pixels to measure false positives. The evaluator sweeps distinct score thresholds, so equal-score pixels enter together. It divides the integrated per-region overlap by the FPR limit. The final score is the equal-weight mean of category scores. Every category needs background pixels and defect regions.
+Each category pools all of its background pixels to measure false positives. The evaluator represents score-map values as `float64`. It accepts extended-precision floating-point arrays only when every value can be converted to `float64` and back exactly. It sweeps distinct score thresholds, so equal-score pixels enter together. It divides the integrated per-region overlap by the FPR limit. The final score is the equal-weight mean of category scores. Every category needs background pixels and defect regions.
 
-The optional `forbidden` field is a list of partial rule objects. Each object excludes combinations matching all the fields it specifies. Both endpoint protocols must be allowed. The optional absolute `margin` defaults to `1e-9`. Differences within that margin count as ties.
+The optional `forbidden` field is a list of partial rule objects. Each object excludes combinations matching all the fields it specifies. Both endpoint protocols must be allowed. The optional absolute `margin` defaults to `1e-9`. Differences within that margin count as ties. When the computed gap is close to this boundary, the audit recomputes the scores with exact rational arithmetic before deciding the ranking. Reported scores are floating-point values, so two displayed scores may round to the same value even when a tiny gap separates them.
 
 ## Read the audit
 

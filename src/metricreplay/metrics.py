@@ -23,9 +23,13 @@ class Curve:
         return self.fpr[indices].tolist(), self.pro[indices].tolist()
 
 
-def ground_truth(masks: Sequence[np.ndarray], connectivity: int, weighting: str) -> GroundTruth:
+def label_regions(masks: Sequence[np.ndarray], connectivity: int) -> list[tuple[np.ndarray, int]]:
     structure = generate_binary_structure(2, 1 if connectivity == 4 else 2)
-    components = [label(mask, structure=structure) for mask in masks]
+    return [label(mask, structure=structure) for mask in masks]
+
+
+def ground_truth(masks: Sequence[np.ndarray], connectivity: int, weighting: str) -> GroundTruth:
+    components = label_regions(masks, connectivity)
     units = sum(count for _, count in components) if weighting == "region" else sum(count > 0 for _, count in components)
     background = np.concatenate([~mask.ravel() for mask in masks])
     if units == 0 or not np.any(background):
