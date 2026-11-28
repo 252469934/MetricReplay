@@ -176,25 +176,27 @@ def _category_comparisons(receipt, baseline, configurations):
     study = receipt["study"]
     left, right = study["models"]
     baseline_scores = baseline["category_scores"] or {}
+    baseline_results = baseline["category_results"] or {}
     candidates = receipt["witnesses"] or [receipt["target_id"]]
     tables = []
     for identifier in candidates:
         if identifier == baseline["id"]:
             continue
-        candidate_scores = configurations[identifier]["category_scores"] or {}
+        candidate = configurations[identifier]
+        candidate_scores = candidate["category_scores"] or {}
+        candidate_results = candidate["category_results"] or {}
         rows = []
         for category in study["categories"]:
             name = category["name"]
-            if name not in baseline_scores or name not in candidate_scores:
+            if name not in baseline_results or name not in candidate_results:
                 continue
             before, after = baseline_scores[name], candidate_scores[name]
-            previous_gap = before[left] - before[right]
-            gap = after[left] - after[right]
-            margin = study["margin"]
-            if abs(previous_gap) > margin and abs(gap) > margin and (previous_gap < 0) != (gap < 0):
-                status = _copy("Reversal", "排名反转")
-            elif abs(previous_gap) <= margin or abs(gap) <= margin:
+            previous_winner = baseline_results[name]["winner"]
+            winner = candidate_results[name]["winner"]
+            if previous_winner is None or winner is None:
                 status = _copy("Tie in at least one configuration", "至少一个配置并列")
+            elif previous_winner != winner:
+                status = _copy("Reversal", "排名反转")
             else:
                 status = _copy("Same winner", "领先模型相同")
             rows.append(f"""<tr><th scope="row">{_escape(name)}</th>
@@ -243,6 +245,7 @@ def _provenance(study):
 def render_report(receipt: dict) -> str:
     """Return offline HTML for a complete MetricReplay audit receipt."""
     study = receipt["study"]
+    margin = _escape(study["margin_decimal"]) if "margin_decimal" in study else _value(study["margin"])
     configurations = {entry["id"]: entry for entry in receipt["configurations"]}
     witnesses = receipt["witnesses"]
     title, explanation = _outcome(receipt)
@@ -284,7 +287,7 @@ def render_report(receipt: dict) -> str:
       <dl class="meta">
         <div><dt>{_copy('Metric', '指标')}</dt><dd>{_escape(study['metric'])}</dd></div>
         <div><dt>{_copy('Valid combinations', '有效组合')}</dt><dd>{_escape(receipt['valid_combinations'])} / {_escape(receipt['total_combinations'])}</dd></div>
-        <div><dt>{_copy('Tie margin', '并列容差')}</dt><dd>{_value(study['margin'])}</dd></div>
+        <div><dt>{_copy('Tie margin', '并列容差')}</dt><dd>{margin}</dd></div>
       </dl>
     </section>
 

@@ -1,3 +1,4 @@
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from metricreplay.data import load_study, pack_study
+from metricreplay.data import load_study, pack_study, read_strict_json
 
 
 class DataTests(unittest.TestCase):
@@ -35,6 +36,10 @@ class DataTests(unittest.TestCase):
 
     def persist_manifest(self):
         self.path.write_text(json.dumps(self.config), encoding="utf-8")
+
+    def persist_manifest_with_margin(self, token):
+        manifest = json.dumps({**self.config, "margin": None})
+        self.path.write_text(manifest.replace('"margin": null', f'"margin": {token}'), encoding="utf-8")
 
     def archive(self, name, **arrays):
         np.savez_compressed(self.root / f"{name}.npz", **arrays)
@@ -68,6 +73,34 @@ class DataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate JSON key 'a'"):
             load_study(self.path)
 
+    def test_preserves_exact_margin_without_changing_protocol_number_types(self):
+        self.config["baseline"] = {"fpr_limit": 0.3, "connectivity": 4}
+        self.config["target"] = {"fpr_limit": 0.1}
+        self.config["forbidden"] = [{"fpr_limit": 0.05}]
+        token = "0.099999999999999999"
+        self.persist_manifest_with_margin(token)
+
+        study = load_study(self.path)
+        self.assertIsInstance(study.margin, Decimal)
+        self.assertEqual(study.margin, Decimal(token))
+        for protocol, expected in ((study.baseline, 0.3), (study.target, 0.1), (study.forbidden[0], 0.05)):
+            self.assertIs(type(protocol["fpr_limit"]), float)
+            self.assertEqual(protocol["fpr_limit"], expected)
+        self.assertIs(type(study.baseline["connectivity"]), int)
+        self.assertIs(type(read_strict_json(self.path)["margin"]), float)
+
+    def test_validates_margin_before_rounding_to_float64(self):
+        self.assertEqual(load_study(self.path).margin, Decimal("1e-9"))
+        for token in ("9007199254740993", "1e-10000"):
+            with self.subTest(token=token):
+                self.persist_manifest_with_margin(token)
+                self.assertEqual(load_study(self.path).margin, Decimal(token))
+        for token in ("true", '"0.1"', "null", "-1e-10000", "-0.1", "1e10000"):
+            with self.subTest(token=token):
+                self.persist_manifest_with_margin(token)
+                with self.assertRaisesRegex(ValueError, "margin must be a finite nonnegative number"):
+                    load_study(self.path)
+
     def test_rejects_invalid_arrays(self):
         for invalid in (np.array([[float("inf")]]), np.array([[1 + 2j]]), np.array([1.0]), np.empty((0, 2))):
             with self.subTest(shape=invalid.shape, dtype=invalid.dtype):
@@ -91,10 +124,34 @@ class DataTests(unittest.TestCase):
                 np.testing.assert_array_equal(restored, scores)
                 self.assertEqual(restored.dtype, scores.dtype)
 
+    def test_preserves_exact_wide_integer_scores_for_pack_and_load(self):
+        signed = np.array([[-2 ** 63, -2 ** 54], [2 ** 54, 2 ** 63 - 2 ** 10]], dtype=np.int64)
+        unsigned = np.array([[0, 2 ** 63], [2 ** 63 + 2 ** 11, 2 ** 64 - 2 ** 11]], dtype=np.uint64)
+        np.save(self.root / "mask.npy", self.mask)
+        np.save(self.root / "left.npy", signed)
+        np.save(self.root / "right.npy", unsigned)
+        manifest = self.root / "samples.csv"
+        manifest.write_text(
+            "id,category,mask,left,right\nbottle/001,bottle,mask.npy,left.npy,right.npy\n",
+            encoding="utf-8",
+        )
+
+        with np.errstate(invalid="raise"):
+            packed = pack_study(manifest, self.root / "packed", "Wide integer scores", "A", "B")
+            study = load_study(packed)
+        for restored, original in zip(study.samples[0].maps, (signed, unsigned)):
+            np.testing.assert_array_equal(restored, original)
+            self.assertEqual(restored.dtype, original.dtype)
+
     def test_rejects_lossy_float64_conversions_for_pack_and_load(self):
         wider = np.finfo(np.longdouble)
         binary64 = np.finfo(np.float64)
-        cases = {}
+        cases = {
+            "rounded signed integer": np.array([[2 ** 53 + 1]], dtype=np.int64),
+            "rounded negative integer": np.array([[-2 ** 53 - 1]], dtype=np.int64),
+            "rounded signed upper bound": np.array([[2 ** 63 - 1]], dtype=np.int64),
+            "rounded unsigned upper bound": np.array([[2 ** 64 - 1]], dtype=np.uint64),
+        }
         if wider.nmant > binary64.nmant:
             next_score = np.nextafter(np.longdouble(1), np.longdouble(2))
             cases["rounded"] = np.array([[np.longdouble(1), next_score]])
@@ -102,9 +159,6 @@ class DataTests(unittest.TestCase):
             cases["overflow"] = np.array([[wider.max]])
         if wider.minexp < binary64.minexp - binary64.nmant:
             cases["underflow"] = np.array([[wider.tiny]])
-        if not cases:
-            self.skipTest("np.longdouble has no extra precision or relevant exponent range")
-
         np.save(self.root / "mask.npy", self.mask)
         np.save(self.root / "right.npy", np.array([[0.75]]))
         manifest = self.root / "samples.csv"
@@ -115,7 +169,7 @@ class DataTests(unittest.TestCase):
         output = self.root / "packed"
         message = "not exactly representable as float64"
         for case, scores in cases.items():
-            with self.subTest(case=case), np.errstate(over="raise", under="raise"):
+            with self.subTest(case=case), np.errstate(over="raise", under="raise", invalid="raise"):
                 self.archive("left", **{"bottle/z": scores, "bottle/a": [[1.0]]})
                 with self.assertRaisesRegex(ValueError, message):
                     load_study(self.path)

@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from decimal import Decimal
 from fractions import Fraction
 import io
 import json
@@ -16,6 +17,7 @@ from metricreplay.data import Sample, load_study
 from metricreplay.exact import exact_score
 from metricreplay.metrics import ground_truth, partial_area, resize_score_map, threshold_curve
 from metricreplay.protocol import Protocol
+from metricreplay.report import render_report
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "joint_flip" / "study.json"
@@ -91,7 +93,9 @@ class AuditTests(unittest.TestCase):
     def test_forbidden_mixed_config_is_reported_and_endpoints_are_required(self):
         result = run_audit(replace(self.study, forbidden=[{"fpr_limit": 0.05, "region_weighting": "region"}]))
         self.assertEqual(result["valid_combinations"], 3)
-        self.assertEqual(sum(not row["valid"] for row in result["configurations"]), 1)
+        excluded = [row for row in result["configurations"] if not row["valid"]]
+        self.assertEqual(len(excluded), 1)
+        self.assertIsNone(excluded[0]["category_results"])
         self.assertEqual(result["minimum_changes"], 2)
         with self.assertRaisesRegex(ValueError, "target protocol is excluded"):
             run_audit(replace(self.study, forbidden=[{"region_weighting": "image"}]))
@@ -110,6 +114,50 @@ class AuditTests(unittest.TestCase):
                 target = result["configurations"][-1]
                 self.assertEqual(target["gap"], -0.1)
                 self.assertEqual(result["outcome"], expected)
+
+    def test_manifest_margin_controls_the_receipt_and_html_category_ranking(self):
+        manifest = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        manifest["models"] = {name: str(EXAMPLE.parent / path) for name, path in manifest["models"].items()}
+        manifest["masks"] = str(EXAMPLE.parent / manifest["masks"])
+        prefix = json.dumps(manifest).removesuffix("}")
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()):
+            study = Path(folder) / "study.json"
+            receipt = Path(folder) / "report.json"
+            report = Path(folder) / "report.html"
+            for margin, outcome, winner, status in (
+                ("0.099999999999999999", "flip", "Model B", ">Reversal</span>"),
+                ("0.09999999999999999", "flip", "Model B", ">Reversal</span>"),
+                ("0.1", "no_flip", None, ">Tie in at least one configuration</span>"),
+            ):
+                with self.subTest(margin=margin):
+                    study.write_text(prefix + f', "margin": {margin}}}', encoding="utf-8")
+                    self.assertEqual(run(["audit", str(study), "--json", str(receipt), "--html", str(report)]), 0)
+                    self.assertEqual(run(["verify", str(study), str(receipt)]), 0)
+                    result = json.loads(receipt.read_text(encoding="utf-8"))
+                    target = result["configurations"][-1]
+                    recorded_margin = result["study"].get("margin_decimal", result["study"]["margin"])
+                    self.assertEqual(Decimal(str(recorded_margin)), Decimal(margin))
+                    self.assertEqual(result["outcome"], outcome)
+                    self.assertEqual(target["winner"], winner)
+                    self.assertEqual(target["category_results"]["fixture"], {"gap": -0.1, "winner": winner})
+                    source = report.read_text(encoding="utf-8")
+                    self.assertIn(f"<dd>{margin}</dd>", source)
+                    section = source.split('id="category-title"', 1)[1].split("</section>", 1)[0]
+                    self.assertIn(status, section)
+
+    def test_category_gap_is_refined_even_when_the_overall_gap_is_far_from_margin(self):
+        mask = np.array([[True, False]])
+        maps = np.array([[1., 0.]]), np.array([[0., 1.]])
+        samples = (*self.study.samples, Sample("extra", "control", mask, maps))
+        study = replace(self.study, samples=samples, margin=Decimal("0.099999999999999999"))
+
+        result = run_audit(study)
+        target = result["configurations"][-1]
+        self.assertEqual(result["outcome"], "no_flip")
+        self.assertEqual(target["winner"], "Model A")
+        self.assertEqual(target["category_results"]["fixture"], {"gap": -0.1, "winner": "Model B"})
+        section = render_report(result).split('id="category-title"', 1)[1].split("</section>", 1)[0]
+        self.assertEqual(section.count(">Reversal</span>"), 1)
 
     def test_roundoff_does_not_turn_two_exact_ties_into_a_flip(self):
         mask = np.array([[True] * 3 + [False] * 10])

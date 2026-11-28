@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import csv
 from dataclasses import dataclass
+from decimal import Decimal, DecimalException
 import hashlib
 import json
 import math
@@ -33,7 +35,7 @@ class Study:
     baseline: dict
     target: dict
     forbidden: list[dict]
-    margin: float
+    margin: Decimal
     source_files: tuple[Path, ...]
 
 
@@ -54,11 +56,12 @@ def _reject_constant(value: str) -> None:
     raise ValueError(f"{value} is not a finite JSON number")
 
 
-def read_strict_json(path: Path) -> object:
+def read_strict_json(path: Path, *, parse_float: Callable[[str], float | Decimal] = float) -> object:
     return json.loads(
         path.read_text(encoding="utf-8-sig"),
         object_pairs_hook=_unique_object,
         parse_constant=_reject_constant,
+        parse_float=parse_float,
     )
 
 
@@ -98,7 +101,15 @@ def _array(raw: np.ndarray, description: str, *, is_mask: bool) -> np.ndarray:
     elif raw.dtype.kind not in "iuf" or not np.isfinite(raw).all():
         raise ValueError(f"{description} must contain finite real scores")
     elif raw.dtype.kind in "iu" and (int(raw.min()) < -(2 ** 53) or int(raw.max()) > 2 ** 53):
-        raise ValueError(f"{description} contains integer scores outside the exact binary64 range")
+        rounded = raw.astype(np.float64)
+        bounds = np.iinfo(raw.dtype)
+        # Python compares float and integer bounds exactly before attempting the cast back.
+        if (
+            float(rounded.min()) < int(bounds.min)
+            or float(rounded.max()) > int(bounds.max)
+            or not np.array_equal(raw, rounded.astype(raw.dtype))
+        ):
+            raise ValueError(f"{description} contains integer scores not exactly representable as float64")
     elif raw.dtype.kind == "f" and raw.dtype.itemsize > np.dtype(np.float64).itemsize:
         # The evaluator converts scores to float64 before ordering thresholds.
         with np.errstate(over="ignore", under="ignore"):
@@ -153,11 +164,15 @@ def _record_mask(counts: dict[str, tuple[bool, bool]], category: str, mask: np.n
     counts[category] = positive or bool(mask.any()), negative or not bool(mask.all())
 
 
+def _protocol_values(protocol: dict) -> dict:
+    return {key: float(value) if isinstance(value, Decimal) else value for key, value in protocol.items()}
+
+
 def load_study(path: Path) -> Study:
     """Load a study and check that both models cover the declared samples exactly."""
     try:
-        config = read_strict_json(path)
-    except (OSError, UnicodeError, ValueError) as error:
+        config = read_strict_json(path, parse_float=Decimal)
+    except (OSError, UnicodeError, ValueError, DecimalException) as error:
         raise ValueError(f"Could not read study {path} ({error})") from error
     if not isinstance(config, dict):
         raise ValueError("The study must be a JSON object")
@@ -183,12 +198,11 @@ def load_study(path: Path) -> Study:
     forbidden = config.get("forbidden", [])
     if not isinstance(forbidden, list) or any(not isinstance(item, dict) for item in forbidden):
         raise ValueError("forbidden must be an array of protocol objects")
-    raw_margin = config.get("margin", 1e-9)
-    try:
-        margin = float(raw_margin) if type(raw_margin) in (int, float) else math.nan
-    except OverflowError:
-        margin = math.nan
-    if not math.isfinite(margin) or margin < 0:
+    raw_margin = config.get("margin", Decimal("1e-9"))
+    if type(raw_margin) not in (int, Decimal):
+        raise ValueError("margin must be a finite nonnegative number")
+    margin = Decimal(raw_margin)
+    if not margin.is_finite() or margin < 0 or not math.isfinite(float(margin)):
         raise ValueError("margin must be a finite nonnegative number")
 
     ids = tuple(sorted(sample_categories))
@@ -218,9 +232,9 @@ def load_study(path: Path) -> Study:
             "models_sha256": {left: left_hash, right: right_hash},
             "samples_sha256": hashlib.sha256(serialized_samples.encode("utf-8")).hexdigest(),
         },
-        baseline=config["baseline"],
-        target=config["target"],
-        forbidden=forbidden,
+        baseline=_protocol_values(config["baseline"]),
+        target=_protocol_values(config["target"]),
+        forbidden=[_protocol_values(protocol) for protocol in forbidden],
         margin=margin,
         source_files=tuple(file.resolve() for file in (path, mask_file, left_file, right_file)),
     )
