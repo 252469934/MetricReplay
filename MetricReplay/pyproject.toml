@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metricreplay"
+description = "Find the minimum evaluation-rule changes that reverse a model ranking."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+dependencies = ["numpy>=2,<3", "scipy>=1.13,<2"]
+keywords = ["evaluation", "anomaly-detection", "aupro", "reproducibility"]
+
+[project.scripts]
+metricreplay = "metricreplay.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "metricreplay.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

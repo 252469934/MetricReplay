@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "name": "Two rules, one ranking reversal",
+  "models": {"Model A": "a.npz", "Model B": "b.npz"},
+  "masks": "masks.npz",
+  "samples": {"one-defect": "fixture", "three-defects": "fixture"},
+  "geometry": "full_frame",
+  "baseline": {
+    "resize": "bilinear",
+    "connectivity": 4,
+    "region_weighting": "region",
+    "fpr_limit": 0.30,
+    "interpolation": "linear"
+  },
+  "target": {
+    "resize": "bilinear",
+    "connectivity": 4,
+    "region_weighting": "image",
+    "fpr_limit": 0.05,
+    "interpolation": "linear"
+  }
+}
